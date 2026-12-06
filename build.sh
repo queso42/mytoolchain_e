@@ -55,33 +55,18 @@ echo "Source       : ${URLS[0]}"
 echo "======================================"
 
 # --------------------------------------------------
-# Dependencies (Alpine/apk or Debian/Ubuntu/apt)
+# Dependencies
 # --------------------------------------------------
 
-if command -v apk >/dev/null 2>&1; then
-  IS_ALPINE=1
-  # Containers usually run as root with no sudo.
-  apk add --no-cache \
-    bash build-base gawk bison flex texinfo help2man libtool automake \
-    autoconf ncurses-dev git curl wget xz bzip2 unzip patch rsync \
-    python3-dev file gperf meson samurai coreutils findutils tar sed \
-    grep diffutils gettext linux-headers
-else
-  IS_ALPINE=0
-  SUDO=""
-  [[ "$(id -u)" -ne 0 ]] && SUDO="sudo"
-  $SUDO apt-get update
-  $SUDO apt-get install -y \
+sudo apt-get install -y \
     build-essential gcc g++ gperf bison flex texinfo help2man \
     make libncurses-dev python3-dev autoconf automake libtool \
     libtool-bin gawk wget curl bzip2 xz-utils unzip patch rsync \
-    meson ninja-build file ca-certificates \
-    {gcc,g++,binutils}-aarch64-linux-gnu
-fi
+    meson ninja-build ca-certificates {gcc,g++,binutils}-aarch64-linux-gnu
 
-# On an arm64 glibc host, require the aarch64-linux-gnu- compilers up front.
-# (Skipped on Alpine and on other hosts, e.g. x86_64 CI runners.)
-if [[ "$IS_ALPINE" -eq 0 && "$(uname -m)" =~ ^(aarch64|arm64)$ ]]; then
+# On an arm64 host, require the aarch64-linux-gnu- compilers up front.
+# (Skipped on other hosts, e.g. x86_64 CI runners.)
+if [[ "$(uname -m)" =~ ^(aarch64|arm64)$ ]]; then
   missing=()
   for tool in gcc g++ ar as ld nm objcopy objdump ranlib strip; do
     command -v "aarch64-linux-gnu-$tool" >/dev/null 2>&1 \
@@ -93,6 +78,8 @@ if [[ "$IS_ALPINE" -eq 0 && "$(uname -m)" =~ ^(aarch64|arm64)$ ]]; then
     exit 1
   fi
 fi
+
+sudo apt-get update
 
 # --------------------------------------------------
 # Build crosstool-NG
@@ -148,21 +135,6 @@ mkdir -p "$BUILD" "$HOME/src"
 
 cp "$ROOT/toolconf" "$BUILD/.config"
 
-# ct-ng refuses to run as root (typical in CI containers) unless told otherwise.
-if [[ "$(id -u)" -eq 0 ]]; then
-  echo "Running as root: enabling CT_ALLOW_BUILD_AS_ROOT"
-  sed -i -e '/^CT_EXPERIMENTAL=/d' \
-         -e '/^CT_ALLOW_BUILD_AS_ROOT=/d' \
-         -e '/^CT_ALLOW_BUILD_AS_ROOT_SURE=/d' \
-         -e '/^# CT_EXPERIMENTAL is not set/d' \
-         -e '/^# CT_ALLOW_BUILD_AS_ROOT is not set/d' \
-         -e '/^# CT_ALLOW_BUILD_AS_ROOT_SURE is not set/d' "$BUILD/.config"
-  printf '%s\n' \
-    'CT_EXPERIMENTAL=y' \
-    'CT_ALLOW_BUILD_AS_ROOT=y' \
-    'CT_ALLOW_BUILD_AS_ROOT_SURE=y' >> "$BUILD/.config"
-fi
-
 export CT_PREFIX="$OUT"
 
 (
@@ -179,6 +151,11 @@ export CT_PREFIX="$OUT"
     ct-ng build
 )
 
+# --------------------------------------------------
+# Detect host dir and target dir
+# --------------------------------------------------
+
+mapfile -t HOSTDIRS < <(find "$OUT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n')
 # --------------------------------------------------
 # Detect layout
 # --------------------------------------------------
@@ -217,16 +194,14 @@ echo "Target      : $TARGET"
 GCC="$TCROOT/bin/$TARGET-gcc"
 test -x "$GCC" || { echo "Missing compiler: $GCC" >&2; ls -la "$TCROOT/bin" >&2; exit 1; }
 
-# Try to run the compiler instead of guessing from uname: a musl-hosted gcc
-# can't execute on a glibc runner, and vice versa.
-if GCC_VER="$("$GCC" --version 2>/dev/null | sed -n 1p)" && [[ -n "$GCC_VER" ]]; then
-    echo "$GCC_VER"
+if [[ "$(uname -m)" == "${HOST_ARCH%%-*}" ]]; then
+    "$GCC" --version | head -n1
     printf 'int main(void) { return 0; }\n' > "$WORK/smoke.c"
     "$GCC" -o "$WORK/smoke" "$WORK/smoke.c"
     test -s "$WORK/smoke"
     file "$WORK/smoke"
 else
-    echo "Compiler for host '${HOST_ARCH}' can't run on this machine ($(uname -m)); skipping execution"
+    echo "Runner is $(uname -m), host is ${HOST_ARCH%%-*}: skipping execution"
     file -L "$GCC"
 fi
 
