@@ -1,18 +1,16 @@
-name: Build Toolchain
+name: Build Toolchain (stage 2) (temporary)
 
 on:
   workflow_dispatch:
-  # Any branch push that touches these files builds that exact commit.
   push:
     branches: ["**"]
     paths:
-      - "build.sh"
+      - "build-stage2.sh"
       - "toolconf"
-      - "patches/**"
+      - "uptoolchain-stage1.tar.xz"
       - "tar_hard2sym.py"
       - ".github/workflows/toolchain.yml"
 
-# A newer push to the same ref cancels the older, still-running build.
 concurrency:
   group: toolchain-${{ github.ref }}
   cancel-in-progress: true
@@ -21,13 +19,13 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build cross toolchain
+  stage2:
+    name: Build static musl-hosted toolchain
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 180
+    timeout-minutes: 360   # canadian build also builds a build->target cross first
 
     steps:
-      - name: Checkout toolchain repository
+      - name: Checkout
         uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -41,12 +39,9 @@ jobs:
           restore-keys: |
             src-${{ runner.os }}-
 
-      - name: Build toolchain
-        run: bash ./build_stage2.sh ./uptoolchain-stage1.tar.xz
+      - name: Build stage 2
+        run: bash ./build-stage2.sh uptoolchain-stage1.tar.xz
 
-      # Only save after a successful build: caches are immutable per key, so
-      # saving a half-downloaded ~/src from a failed run would poison this
-      # key until toolconf changes.
       - name: Save source tarball cache
         if: success() && steps.src-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -54,23 +49,17 @@ jobs:
           path: ~/src
           key: src-${{ runner.os }}-${{ hashFiles('toolconf') }}
 
-      # upload-artifact drops permissions and follows symlinks, so ship a
-      # tarball. build.sh already packed the toolchain into uptoolchain/;
-      # tar_hard2sym.py rewrites the hardlink entries *inside that archive*
-      # as relative symlinks while streaming, and writes the only archive
-      # in dist/. (Re-wrapping it in another tar would hide the hardlinks.)
+      # upload-artifact drops permissions and follows symlinks, so ship a tarball;
+      # tar_hard2sym.py rewrites hardlinks inside it as relative symlinks.
       - name: Package toolchain
         run: |
-          name="uptoolchain-${GITHUB_REF_NAME//\//-}"
+          name="toolchain-stage2-${GITHUB_REF_NAME//\//-}"
           shopt -s nullglob
-          inner=(uptoolchain/*.tar.xz)
-          if [ "${#inner[@]}" -ne 1 ]; then
-            echo "Expected one toolchain tarball in uptoolchain/, found ${#inner[@]}" >&2
-            exit 1
-          fi
+          inner=(uptoolchain2/*-stage2.tar.xz)
+          [ "${#inner[@]}" -eq 1 ] || { echo "Expected one stage-2 tarball, found ${#inner[@]}" >&2; exit 1; }
           mkdir -p dist
           python3 tar_hard2sym.py "${inner[0]}" "dist/${name}.tar.xz"
-          cp uptoolchain/toolconf dist/toolconf
+          cp uptoolchain2/toolconf-stage2 dist/toolconf-stage2
           (cd dist && sha256sum "${name}.tar.xz" > "${name}.tar.xz.sha256")
           ls -lh dist
 
@@ -80,16 +69,16 @@ jobs:
         with:
           name: build-logs
           path: |
-            work/build/build.log*
-            work/crosstool-ng-*/config.log
+            work/stage2/build/build.log*
+            work/ctng-src/config.log
           if-no-files-found: ignore
           retention-days: 5
 
       - name: Upload toolchain artifact
         uses: actions/upload-artifact@v4
         with:
-          name: uptoolchain
+          name: toolchain-stage2
           path: dist/
-          compression-level: 0   # already xz-compressed
+          compression-level: 0
           if-no-files-found: error
           retention-days: 5
