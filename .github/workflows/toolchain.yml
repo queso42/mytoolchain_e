@@ -42,7 +42,7 @@ jobs:
             src-${{ runner.os }}-
 
       - name: Build toolchain
-        run: bash ./build.sh
+        run: bash ./build_stage2.sh ./uptoolchain-stage1.tar.xz
 
       # Only save after a successful build: caches are immutable per key, so
       # saving a half-downloaded ~/src from a failed run would poison this
