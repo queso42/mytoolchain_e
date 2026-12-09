@@ -1,0 +1,110 @@
+name: Build Toolchain
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CT_NG_TAG: crosstool-ng-1.29.0
+  BOOTLIN_URL: https://toolchains.bootlin.com/downloads/releases/toolchains/aarch64/tarballs/aarch64--musl--stable-2026.08-1.tar.xz
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check toolconf exists
+        run: test -f toolconf || { echo "::error::toolconf missing at repo root"; exit 1; }
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Install crosstool-NG build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential gperf bison flex texinfo help2man gawk libtool-bin \
+            libncurses-dev python3-dev autoconf automake libtool wget curl bzip2 \
+            xz-utils unzip patch rsync git cpio file meson ninja-build lzip
+
+      - name: Fetch Bootlin aarch64 musl toolchain
+        run: |
+          mkdir -p "$HOME/bootlin"
+          curl -fL --retry 3 "$BOOTLIN_URL" -o /tmp/bootlin.tar.xz
+          tar -xJf /tmp/bootlin.tar.xz -C "$HOME/bootlin" --strip-components=1
+          # Bootlin SDKs must be relocated after extraction
+          "$HOME/bootlin/relocate-sdk.sh"
+          echo "$HOME/bootlin/bin" >> "$GITHUB_PATH"
+          ls "$HOME/bootlin/bin" | grep -- '-gcc$' || true
+
+      - name: Build crosstool-NG
+        run: |
+          git clone --depth 1 --branch "$CT_NG_TAG" https://github.com/crosstool-ng/crosstool-ng "$HOME/ct-ng-src"
+          cd "$HOME/ct-ng-src"
+          ./bootstrap
+          ./configure --prefix="$HOME/ct-ng"
+          make -j"$(nproc)"
+          make install
+          echo "$HOME/ct-ng/bin" >> "$GITHUB_PATH"
+
+      - name: Cache crosstool-NG tarballs
+        uses: actions/cache@v5
+        with:
+          path: ~/src
+          key: ctng-src-${{ hashFiles('toolconf') }}
+          restore-keys: ctng-src-
+
+      - name: Configure from toolconf
+        run: |
+          mkdir -p "$HOME/src" "$RUNNER_TEMP/work"
+          cp toolconf "$RUNNER_TEMP/work/toolconf"
+          cd "$RUNNER_TEMP/work"
+          DEFCONFIG=toolconf ct-ng defconfig
+          ct-ng olddefconfig
+          grep -E '^CT_(HOST|TARGET|CANADIAN|TOOLCHAIN_TYPE)' .config || true
+
+      - name: Build toolchain
+        working-directory: ${{ runner.temp }}/work
+        env:
+          CT_PREFIX: ${{ runner.temp }}/out
+        run: |
+          set -o pipefail
+          ct-ng build.$(( $(nproc) + 2 )) 2>&1 | tail -n 5000 || { tail -n 200 build.log || true; exit 1; }
+
+      - name: Package toolchain
+        run: |
+          out="$RUNNER_TEMP/out"
+          chmod -R u+w "$out"
+          mkdir -p dist
+          tar -C "$out" -cf citoolchain-prepub.tar .
+          cp "$RUNNER_TEMP/work/.config" dist/ct-ng.config
+          ls -lh dist
+
+      - name: convert tarball hard2symlinks, compress, and rm prepub
+        run: |
+          python3 tar_hard2sym.py citoolchain-prepub.tar.xz dist/citoolchain.tar
+          zstd -19 dist/citoolchain.tar
+          rm citoolchain-prepub.tar
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: citoolchain-build-log
+          path: ${{ runner.temp }}/work/build.log
+          if-no-files-found: ignore
+          archive: false
+
+      - name: Publish citoolchain
+        uses: actions/upload-artifact@v7
+        with:
+          name: citoolchain
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
