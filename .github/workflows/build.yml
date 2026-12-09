@@ -88,7 +88,7 @@ jobs:
 
       - name: convert tarball hard2symlinks, compress, and rm prepub
         run: |
-          python3 tar_hard2sym.py citoolchain-prepub.tar.xz dist/citoolchain.tar
+          python3 tar_hard2sym.py citoolchain-prepub.tar dist/citoolchain.tar
           zstd -19 dist/citoolchain.tar
           rm citoolchain-prepub.tar
 
