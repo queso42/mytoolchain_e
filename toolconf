@@ -214,7 +214,7 @@ CT_BUILD_SUFFIX=""
 #
 # Host system
 #
-CT_HOST="aarch64-linux-musl"
+CT_HOST="aarch64-buildroot-linux-musl"
 CT_HOST_PREFIX=""
 CT_HOST_SUFFIX=""
 
